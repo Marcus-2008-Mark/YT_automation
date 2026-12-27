@@ -1,63 +1,48 @@
-import edge_tts
 import asyncio
 import json
+import logging
 import os
 
+import edge_tts
 
-async def voice_gen(text, out_file):
-    """Generate voice narration for a single scene"""
-    voice = "en-US-ChristopherNeural"
-    voicing = edge_tts.Communicate(
-        text,
-        voice=voice,
-        rate="+10%",
-        pitch="+5Hz",
-        volume="+6%"
-    )
-    await voicing.save(out_file)
-    print(f"✅ Saved: {out_file}")
+logger = logging.getLogger(__name__)
+
+VOICE = "en-US-ChristopherNeural"
+MAX_RETRIES = 5
+RETRY_DELAY_SECONDS = 5
 
 
-async def generate_all_narrations(scenes_file="Scenes.json", output_dir="output/narration"):
-    """Loop through JSON scenes and generate narration for each"""
+async def voice_gen(text: str, out_file: str) -> str | None:
+    for attempt in range(1, MAX_RETRIES + 1):
+        try:
+            speech = edge_tts.Communicate(
+                text, voice=VOICE, rate="+10%", pitch="+5Hz", volume="+6%"
+            )
+            await speech.save(out_file)
+            return out_file
+        except Exception as error:
+            logger.warning("Narration failed %d/%d: %s", attempt, MAX_RETRIES, error)
+            if attempt < MAX_RETRIES:
+                await asyncio.sleep(RETRY_DELAY_SECONDS)
+    return None
 
+
+async def generate_all_narrations(
+    scenes_file: str = "Scenes.json", output_dir: str = "output/narration"
+) -> list:
     os.makedirs(output_dir, exist_ok=True)
-
-    with open(scenes_file, "r") as file:
+    with open(scenes_file, "r", encoding="utf-8") as file:
         scenes = json.load(file)
-
+    paths = []
     for scene in scenes:
-        scene_number = scene['scene']
-        narration_text = scene.get('narration', '')
-
-        if not narration_text:
-            print(f"⚠️  Scene {scene_number}: No narration text found")
-            continue
-
-        while True:
-            output_file = os.path.join(output_dir, f"scene_{scene_number}_narration.mp3")
-
-            try:
-                print(f"🎙️  Generating narration for scene {scene_number}...")
-                await voice_gen(narration_text, output_file)
-                print()
-                break
-
-            except Exception as failure:
-                print(f"⚠️  Connection/Network error on scene {scene_number}: {failure}")
-                print("⏳ Waiting 5 seconds before retrying connection... 🔌")
-                await asyncio.sleep(5)
-
-
-def generate_narration():
-    try:
-        asyncio.run(generate_all_narrations())
-        print("\n✅ All narrations generated!")
-    except Exception as failure:
-        print(failure)
-    finally:
-        print("DONE.......🚀🚀")
+        path = os.path.join(output_dir, f"scene_{scene['scene']}_narration.mp3")
+        if not await voice_gen(scene["narration"], path):
+            raise RuntimeError(f"No narration for scene {scene['scene']}")
+        logger.info("Narration saved: %s", path)
+        paths.append(path)
+    return paths
 
 
 if __name__ == "__main__":
-    generate_narration()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+    asyncio.run(generate_all_narrations())

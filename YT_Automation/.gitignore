@@ -1,0 +1,8 @@
+.env
+token.json
+client_secret*.json
+Scenes.json
+history.json
+output/
+*.mp4
+__pycache__/

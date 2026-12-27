@@ -1,95 +1,65 @@
-import requests
 import json
-import time
+import logging
 import os
+import time
+from urllib.parse import quote
+
+import requests
 from dotenv import load_dotenv
 
 load_dotenv()
+logger = logging.getLogger(__name__)
+
+IMAGE_DIR = "output/image"
+SCENES_FILE = "Scenes.json"
+BASE_URL = "https://image.pollinations.ai/prompt/"
+MAX_RETRIES = 6
+REQUEST_TIMEOUT_SECONDS = 120
+RETRY_DELAY_SECONDS = 20
+RETRIABLE_CODES = {429, 500, 502, 503, 504}
 
 
-def making_images(img):
-    os.makedirs("output/image", exist_ok=True)
+def download_image(prompt: str, path: str) -> str | None:
+    key = os.getenv("POLLINATIONS_API_KEY", "")
+    headers = {"Authorization": f"Bearer {key}"} if key else {}
+    url = BASE_URL + quote(prompt, safe="")
+    params = {"width": 1920, "height": 1080}
+    for attempt in range(1, MAX_RETRIES + 1):
+        try:
+            response = requests.get(
+                url, headers=headers, params=params, timeout=REQUEST_TIMEOUT_SECONDS
+            )
+        except requests.RequestException as error:
+            logger.warning("Request failed %d/%d: %s", attempt, MAX_RETRIES, error)
+        else:
+            content_type = response.headers.get("Content-Type", "")
+            if response.status_code == 200 and content_type.startswith("image/"):
+                with open(path, "wb") as file:
+                    file.write(response.content)
+                return path
+            if response.status_code not in RETRIABLE_CODES | {200}:
+                logger.error("Image API error %d: %s", response.status_code, response.text[:100])
+                return None
+            logger.warning("Image not ready (%d), %d/%d", response.status_code, attempt, MAX_RETRIES)
+        if attempt < MAX_RETRIES:
+            time.sleep(RETRY_DELAY_SECONDS)
+    return None
 
-    # Load API key from environment
-    POLLINATIONS_API_KEY = os.getenv("POLLINATIONS_API_KEY", "")
-    if not POLLINATIONS_API_KEY:
-        print("⚠️  Warning: POLLINATIONS_API_KEY not set in .env")
 
-    # Read scenes from JSON
-    with open("Scenes.json", "r") as file:
+def making_images(scenes_file: str = SCENES_FILE) -> list:
+    os.makedirs(IMAGE_DIR, exist_ok=True)
+    with open(scenes_file, "r", encoding="utf-8") as file:
         scenes = json.load(file)
-
+    paths = []
     for scene in scenes:
-        scene_number = scene['scene']
-        image_prompt = scene['image_prompt']
-        
-        print(f'\n📍 Generating image for scene {scene_number}')
-        print(f"   Prompt: {image_prompt}")
-        
-        # Build URL and headers
-        api_url = "https://image.pollinations.ai/prompt/" + image_prompt
-        headers = {"Authorization": f"Bearer {POLLINATIONS_API_KEY}"} if POLLINATIONS_API_KEY else {}
-        
-        max_retries = 10
-        attempt = 0
-        success = False
-        
-        while attempt < max_retries and not success:
-            attempt += 1
-            
-            try:
-                # Use GET, not POST
-                response = requests.get(api_url, headers=headers, timeout=30)
-                
-                # Handle different status codes
-                if response.status_code == 503:
-                    # Model is loading
-                    try:
-                        wait_time = response.json().get("estimated_time", 20)
-                    except:
-                        wait_time = 20
-                    print(f"   ⏳ Model loading... waiting {wait_time}s (attempt {attempt}/{max_retries})")
-                    time.sleep(wait_time)
-                    continue
-                
-                elif response.status_code == 429:
-                    # Rate limited
-                    print(f"   ⏳ Rate limited... waiting 40s (attempt {attempt}/{max_retries})")
-                    time.sleep(40)
-                    continue
-                
-                elif response.status_code == 401:
-                    print(f"   ❌ Authentication failed - check your API key")
-                    break
-                
-                elif response.status_code == 200:
-                    # Success! Save the image
-                    filename = f'output/image/scene_{scene_number}.png'
-                    with open(filename, "wb") as img:
-                        img.write(response.content)
-                    print(f"   ✅ Image saved: {filename}")
-                    success = True
-                    time.sleep(5)  # Rate limiting
-                
-                else:
-                    # Other error
-                    print(f"   ❌ Error {response.status_code}: {response.text[:100]}")
-                    break
-            
-            except requests.Timeout:
-                print(f"   ❌ Request timeout (attempt {attempt}/{max_retries})")
-                time.sleep(10)
-            except requests.RequestException as e:
-                print(f"   ❌ Network error: {e} (attempt {attempt}/{max_retries})")
-                time.sleep(10)
-            except Exception as e:
-                print(f"   ❌ Unexpected error: {e}")
-                break
-        
-        if not success:
-            print(f"   ❌ Scene {scene_number} failed after {max_retries} attempts")
+        path = os.path.join(IMAGE_DIR, f"scene_{scene['scene']}.png")
+        if not download_image(scene["image_prompt"], path):
+            raise RuntimeError(f"No image for scene {scene['scene']}")
+        logger.info("Image saved: %s", path)
+        paths.append(path)
+    return paths
 
-    print("\n✅ All images processed! 🔥🚀")
+
 if __name__ == "__main__":
-    print("running.....")
-    making_images(img=True)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+    making_images()
